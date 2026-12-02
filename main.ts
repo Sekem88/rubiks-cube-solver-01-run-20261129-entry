@@ -1,67 +1,35 @@
-// G13D — entry min2phase + rantai next() berbatas (Chen Shuang, cs0x7f/min2phase.js, GPL-3.0).
-// Warisan G10H (varian F) dengan SATU perubahan terukur: rantai next() 20.000 -> 50.000.
-// Alasan (diukur G13D, 5 set G10H: practice + rand-a/b/c/d, skor checker kit):
-//   chain 20k: rerata 791.594 | chain 50k: rerata 799.816 (+8.222; menang rand-b +12.173,
-//   rand-c +10.821, rand-d +18.117; practice & rand-a identik). Wall set sebanding
-//   (panggilan gagal terminal tetap 1/kubus; yang bertambah hanya panggilan yang BERHASIL).
-//   chain 50k memperbaiki ekor 19->18 (rand-b i001/i002, rand-d i003 19->17, rand-c i009 19->17).
+// G16 — G13D chain-50k + klasifikasi murah G15C + jendela gigih G15A v2 (2 Des 2026).
+// Gabungan leg C + G14B atas perintah Tigor 2 Des 2026 09:01 WIB ("leg terakhir C+G14B").
+// Basis: G13D (chain 50k, H1 guard anggaran kerja expCalls<=11, H2 tulis-inkremental).
+//   + G15C: scan murah pass1 + rantai next(5000) <=4 improves -> lenA; lenA<=17 MUDAH
+//     (selesai, tanpa rantai 50k — 0 false-easy di 18 kubus, 5 set); lenA>=18 EKOR.
+//   + G15A v2: Pass 4 "rantai gigih" HANYA bila final len==19 — TETAP 2x next(20000)
+//     tanpa berhenti di gagal pertama (hit rand-b i005 19->16 di w#2 probe 15.213;
+//     1x jendela DITOLAK karena melewatkan hit — minimal 2x).
+//   - NISS-lite TIDAK dipakai (0/32 vs baseline di G15C; 0/23 @50k di G13D).
 //
 // Mekanisme per kubus (aturan umum berbasis panjang/biaya/riwayat — tanpa hardcode
 // solusi practice, tanpa id kubus, tanpa baca jam, tanpa env):
-//   Pass 1: initFull sekali + 1x solution(facelets, 21, 1e9, probeMin=0) per kubus
-//     (first-hit; fallback berjenjang probeMin 1000 bila "Error *").
-//   Pass 2 (rantai): ulangi next(50000, 0, 0) selama tiap panggilan MEMPERPENDEK
-//     solusi, maks 4 perbaikan; berhenti pada panggilan pertama yang Error /
-//     tidak memperbaiki. Rantai ini yang menjelajahi view berikutnya (konjugat /
-//     orientasi lanjutan di dalam min2phase).
-//   Pass 3 (besar selektif): SATU next(50000, 0, 0) hanya bila panjang akhir == 18
-//     DAN rantai memperbaiki >= 1 kali; pakai hasilnya hanya bila lebih pendek.
+//   Tahap 1 (scan murah): Search segar, pass1 (pm 0, fallback 1000) + rantai
+//     next(5000) selama memperbaiki, maks 4 improves -> lenA.
+//   MUDAH (lenA <= 17): selesai, final = hasil scan murah.
+//   EKOR (lenA >= 18): Search SEGAR, pass1 + rantai next(50000) <=4 improves
+//     + Pass-3 big next(50000) selektif persis G13D (len==18 & improves>=1 &
+//     expCalls kumulatif per set <= 11) -> len50k. Final = min(lenA, len50k).
+//   Pass 4: HANYA bila final len == 19, 2x next(20000) pada Search ekor yang sama,
+//     tanpa berhenti di gagal pertama; pakai hasil hanya bila lebih pendek.
 //
-// PERBAIKAN G13F (review code-reviewer G13E, H1+H2) — diterapkan di SALINAN ini:
-//   H2 (tulis-inkremental): solution.txt tiap kubus ditulis SEGERA setelah kubus itu
-//     selesai dipecahkan (dulu: semua kubus dipecahkan dulu, baru ditulis di akhir).
-//     Isi file IDENTIK, hanya waktu tulisnya berubah — timeout/crash di kubus ke-9
-//     tidak lagi menghilangkan 8 solusi yang sudah ditemukan.
-//   H1 (guard anggaran — BUKAN jam): RULES.txt L34 MELARANG baca wall-clock sebagai
-//     sumber variasi ("budget the wall by work, not by the clock... The program must
-//     not read the wall clock..."; 2 eksekusi harus byte-identik, potong-berdasar-jam
-//     = nondeterministik = unranked). Jadi "potong pass-3 saat lambat" diterjemahkan
-//     ke anggaran KERJA deterministik: hitung kumulatif panggilan next() per set
-//     (rantai + besar); pass-3 hanya diizinkan bila nextCalls <= 11 PADA SAAT cek
-//     (sudah termasuk rantai kubus itu sendiri). Ambang 11 dipilih dari data G13D
-//     (results-F-chain50k.json): kedua kemenangan pass-3 yang teramati ada di
-//     nextCalls@cek 9 (practice i003, 18->16) dan 11 (rand-d i003, 18->17);
-//     12 dari 18 panggilan besar adalah pecundang (len -1, 3,4-6,2 dtk/panggilan)
-//     dan terpotong oleh ambang ini (hemat 49,3 dari 72,9 dtk wall panggilan besar
-//     di 5 set, kondisi load G13D); TIDAK ADA fitur pra-pass-3 lain (pass1/improves)
-//     yang memisahkan pemenang dari pecundang.
-//     Solver, rantai 50k, maxImp 4, dan ambang len-18 TIDAK berubah.
-const WORK_BUDGET_NEXT_CALLS = 11;
-//
-// Yang DIUKUR dan DITOLAK di G13D (jangan dihidupkan lagi tanpa data baru):
-//   - max perbaikan 4 -> 6: skor IDENTIK di 5/5 set (791.594) — tidak ada kubus
-//     yang memperbaiki ke-5/ke-6 kalinya.
-//   - big call 50k -> 100k / 200k: skor IDENTIK di 5/5 set (791.594) — 0 perbaikan
-//     dari 14 panggilan besar di tiap eskalasi; 500k dibunuh tanpa dijalankan
-//     (tren 50k=100k=200k nol + ekor practice sudah gagal di next(1M) G12D).
-//   - chain 5k (varian hemat-wall): rerata 769.949 (-21.645 vs chain 20k) — wall
-//     memang 4-6x lebih murah (7-14 dtk/set), tapi skor turun di 5/5 set.
-//   - pure sandwich R5 BERBATAS + fallback stock (G12A): cap 50k/100k — hybrid =
-//     stock persis (0 perbaikan); pure sendiri 415.723 / 588.871 dan 5/10 lalu
-//     4/10 kubus practice TIDAK menemukan solusi apa pun dalam cap (endpoint
-//     dalam B5 terlalu langka: hit-rate ~2e-6) — plus wall +24/+66 dtk/set.
-//   - NISS-lite (pecahkan kubus invers sebagai view ke-7, hanya untuk ekor
-//     len>=18): 1/25 ekor membaik di atas chain 20k (rand-b i002 19->18,
-//     replay checker kit terverifikasi) — TAPI kemenangan itu SUDAH dicapai
-//     chain 50k sendiri, dan NISS di atas basis chain 50k memberi 0 perbaikan
-//     tambahan (23 ekor diuji, 0 menang; results-niss50k.json) dengan biaya
-//     +~19 dtk/set. Jadi NISS TIDAK dipakai di entry ini.
-//   - firstAxisFilter: mati di G10H H3 (0/25 kubus mentok, 150 solve).
-//   - probeMin 1000 di pass-1: tidak menambah apa-apa bila rantai mengikuti (G10H H2).
-//
-// Anggaran KERJA (bukan jam) — deterministik, tanpa baca jam:
-//   per kubus: 1 solve first-hit + <=5 next(50000) + <=1 next(50000) selektif.
-// Repo: min2phase.js upstream verbatim (sha256 f350fb2c...) + LICENSE GPL-3.0 + main.ts ini.
+// H1 (guard anggaran — BUKAN jam, RULES L34): expCalls menghitung HANYA panggilan
+// next(50000) kumulatif per set (rantai penuh + big), ambang 11 = kalibrasi G13D /
+// validasi G15C (kedua kemenangan big yang diketahui lolos; panggilan besar
+// pecundang terpotong). Panggilan murah 5k dan jendela 20k tidak dihitung
+// (konvensi G15C: 10x / 2,5x lebih murah per panggilan).
+// H2 (tulis-inkremental): solution.txt tiap kubus ditulis SEGERA setelah kubus itu
+// selesai (bukan di akhir) + try/catch per kubus — kubus gagal menulis solusi
+// terbaik-sejauh-itu (atau kosong) dan TIDAK mematikan entry.
+// Akuntansi kerja di stderr akhir (deterministik, bukan jam): jumlah panggilan
+// next() per ukuran + total probe aktual (srch.probe per panggilan).
+// Repo: min2phase.js upstream verbatim (sha256 d2290b47...) + LICENSE GPL-3.0 + main.ts ini.
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
@@ -73,10 +41,15 @@ const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
 // Semua parameter perilaku HARDCODE (env var tidak terbawa ke grading).
-const CHAIN_PROBE_MAX = 50000;
-const CHAIN_MAX_IMPROVES = 4;
+const CHAIN_CHEAP = 5000;
+const CHAIN_FULL = 50000;
+const MAX_IMP = 4;
 const BIG_LENGTH = 18;
 const BIG_PROBE_MAX = 50000;
+const WORK_BUDGET_EXP_CALLS = 11;
+const PERSIST_TAIL_LENGTH = 19;
+const PERSIST_CALLS = 2;
+const PERSIST_PROBE_MAX = 20000;
 
 function norm(sol) {
   if (typeof sol !== 'string' || sol.startsWith('Error')) return null;
@@ -87,42 +60,81 @@ function lenOf(sol) {
   return sol === null ? -1 : sol.split(' ').length;
 }
 
-min2phase.initFull();
-const ids = readdirSync(I, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort();
-// Anggaran kerja kumulatif per set (deterministik — BUKAN jam; lihat header).
-let nextCalls = 0;
-for (const id of ids) {
-  const facelets = readFileSync(join(I, id, 'cube.txt'), 'utf8').trim();
-  const s = new min2phase.Search();
-  // Pass 1: first-hit.
+// Akuntansi kerja deterministik (laporan saja; bukan jam, bukan kontrol alur).
+const stat = { pass1Calls: 0, cheapNext: 0, fullNext: 0, bigNext: 0, windowNext: 0, probes: 0 };
+
+// Satu rantai: pass1 (pm 0, fallback 1000) + next(probe) selama memperbaiki, <=MAX_IMP.
+// Mengembalikan { sol, improves, nextCalls, srch } (srch untuk big/window lanjutan).
+function chain(facelets, probe) {
+  const srch = new min2phase.Search();
   let sol = null;
   for (const pm of [0, 1000]) {
-    sol = norm(s.solution(facelets, 21, 1e9, pm, 0));
+    sol = norm(srch.solution(facelets, 21, 1e9, pm, 0));
+    stat.pass1Calls++;
+    stat.probes += srch.probe;
     if (sol !== null) break;
   }
-  if (sol === null) {
-    // H2: tulis segera (kosong) agar kubus gagal tidak menahan kubus lain.
-    mkdirSync(join(O, id), { recursive: true });
-    writeFileSync(join(O, id, 'solution.txt'), '\n');
-    continue;
-  }
-  // Pass 2: rantai next() berbatas — lanjut hanya selama memperbaiki.
   let improves = 0;
-  while (improves < CHAIN_MAX_IMPROVES) {
-    const shorter = norm(s.next(CHAIN_PROBE_MAX, 0, 0));
-    nextCalls++;
-    if (shorter === null || lenOf(shorter) >= lenOf(sol)) break;
-    sol = shorter;
-    improves++;
+  let nextCalls = 0;
+  if (sol !== null) {
+    while (improves < MAX_IMP) {
+      const shorter = norm(srch.next(probe, 0, 0));
+      nextCalls++;
+      stat.probes += srch.probe;
+      if (shorter === null || lenOf(shorter) >= lenOf(sol)) break;
+      sol = shorter;
+      improves++;
+    }
   }
-  // Pass 3: satu next() besar, hanya untuk len-18 yang rantainya pernah memperbaiki
-  // DAN anggaran kerja set masih tersisa (nextCalls <= 11). Tanpa jam — deterministik.
-  if (lenOf(sol) === BIG_LENGTH && improves >= 1 && nextCalls <= WORK_BUDGET_NEXT_CALLS) {
-    const shorter = norm(s.next(BIG_PROBE_MAX, 0, 0));
-    nextCalls++;
-    if (shorter !== null && lenOf(shorter) < BIG_LENGTH) sol = shorter;
+  return { sol, improves, nextCalls, srch };
+}
+
+min2phase.initFull();
+const ids = readdirSync(I, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort();
+// Anggaran kerja kumulatif per set: HANYA panggilan next(50000) — deterministik, bukan jam.
+let expCalls = 0;
+for (const id of ids) {
+  let best = null;
+  try {
+    const facelets = readFileSync(join(I, id, 'cube.txt'), 'utf8').trim();
+    // Tahap 1: scan murah -> lenA + klasifikasi.
+    const cheap = chain(facelets, CHAIN_CHEAP);
+    stat.cheapNext += cheap.nextCalls;
+    best = cheap.sol;
+    if (cheap.sol === null || lenOf(cheap.sol) >= BIG_LENGTH) {
+      // EKOR (atau scan murah gagal): rantai penuh segar, identik G13D.
+      const full = chain(facelets, CHAIN_FULL);
+      stat.fullNext += full.nextCalls;
+      expCalls += full.nextCalls;
+      let sol50 = full.sol;
+      // Pass 3: satu next() besar, hanya untuk len-18 yang rantainya pernah
+      // memperbaiki DAN anggaran kerja set masih tersisa (expCalls <= 11).
+      if (sol50 !== null && lenOf(sol50) === BIG_LENGTH && full.improves >= 1 && expCalls <= WORK_BUDGET_EXP_CALLS) {
+        const shorter = norm(full.srch.next(BIG_PROBE_MAX, 0, 0));
+        expCalls++;
+        stat.bigNext++;
+        stat.probes += full.srch.probe;
+        if (shorter !== null && lenOf(shorter) < BIG_LENGTH) sol50 = shorter;
+      }
+      if (sol50 !== null && (best === null || lenOf(sol50) < lenOf(best))) best = sol50;
+      // Pass 4 (G15A v2): HANYA bila final len == 19 — TETAP 2x next(20000)
+      // tanpa berhenti di gagal pertama, pada Search ekor yang sama.
+      if (best !== null && lenOf(best) === PERSIST_TAIL_LENGTH) {
+        for (let w = 0; w < PERSIST_CALLS; w++) {
+          const shorter = norm(full.srch.next(PERSIST_PROBE_MAX, 0, 0));
+          stat.windowNext++;
+          stat.probes += full.srch.probe;
+          if (shorter !== null && lenOf(shorter) < lenOf(best)) best = shorter;
+        }
+      }
+    }
+    // MUDAH (lenA <= 17): best sudah = hasil scan murah, tanpa rantai 50k.
+  } catch (e) {
+    // H2: kubus gagal tidak mematikan entry — tulis best-sejauh-itu (atau kosong).
+    console.error(`[g16 ${id}] ERROR ${e && e.message ? e.message : e} — tulis best-sejauh-itu`);
   }
   // H2: tulis-inkremental — solution.txt ditulis segera setelah kubus selesai.
   mkdirSync(join(O, id), { recursive: true });
-  writeFileSync(join(O, id, 'solution.txt'), sol + '\n');
+  writeFileSync(join(O, id, 'solution.txt'), (best === null ? '' : best) + '\n');
 }
+console.error(JSON.stringify({ g16stats: { ...stat, expCalls } }));
